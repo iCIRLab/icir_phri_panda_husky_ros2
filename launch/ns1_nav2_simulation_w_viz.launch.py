@@ -68,6 +68,7 @@ def _ros2_control_block(scene_path, joints, headless, lidar):
     <param name="mujoco_model">{scene_path}</param>
     <param name="headless">{headless}</param>
     <param name="lidar_publish_rate">{LIDAR_RATE}</param>
+    <param name="initial_keyframe">home</param>
   </hardware>
 {joint_xml}
   <sensor name="lidar">

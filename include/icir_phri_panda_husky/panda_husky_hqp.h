@@ -197,14 +197,15 @@ namespace RobotController{
             double   wbd_duration_;
             WBDMoveType wbd_move_type_;
 
-            // mode 106 (Nav2 cmd_vel following)
+            // mode 106 (Nav2 cmd_vel following, base only)
             double   nav_v_cmd_{0.0}, nav_w_cmd_{0.0};   // latest cmd_vel (base frame)
             double   nav_cmd_time_{-1.0e9};              // time of latest cmd_vel [s]
             double   nav_prev_time_{0.0};                // previous loop time [s] (sim time)
             double   nav_v_ref_{0.0}, nav_w_ref_{0.0};   // accel-limited reference velocity
-            double   nav_i_v_{0.0}, nav_i_w_{0.0};       // PI integrators
+            double   nav_i_v_{0.0}, nav_i_w_{0.0};       // base velocity PI integrators
             double   nav_cmd_timeout_, nav_max_lin_vel_, nav_max_ang_vel_, nav_max_lin_acc_, nav_max_ang_acc_;
             double   nav_kp_v_, nav_ki_v_, nav_kp_w_, nav_ki_w_, nav_max_wheel_tau_;
+            double   nav_wheel_brake_;                   // wheel damping when idle [Nm/(rad/s)]
 
             //hqp
             std::shared_ptr<icirhqp::robot::RobotWrapper> robot_;
