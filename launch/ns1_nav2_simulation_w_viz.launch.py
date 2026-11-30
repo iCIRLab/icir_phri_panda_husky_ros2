@@ -15,12 +15,27 @@ from icir_phri_panda_husky.mjcf import actuator_joints, parse_obstacles
 NS = 'ns1'
 
 DESC_PKG = 'icir_panda_husky_description'
-SCENE = 'mujoco_simulation_nav2.xml'
 URDF = 'husky_panda_hand.urdf'
 RVIZ_URDF = 'husky_panda_hand_rviz_ns1.urdf'
 PERSPECTIVE = 'icir_phri_panda_husky_sim.perspective'
 
 OBSTACLE_PREFIX = 'obs'
+
+# world:=<key>. Per world: MuJoCo scene (in DESC_PKG/robots), default Nav2 map and
+# AMCL initial pose "X,Y,YAW". map None = rasterize the scene's obs_* boxes.
+# initial_pose must match the scene's "home" keyframe (world frame = map frame).
+WORLDS = {
+    'box': dict(
+        scene='mujoco_simulation_nav2.xml',
+        map=None,
+        initial_pose='0,0,0',
+    ),
+    'cleanroom': dict(
+        scene='mujoco_simulation_cleanroom.xml',
+        map=('icir_navigation', 'maps/cleanroom/cleanroom_map.yaml'),
+        initial_pose='-10.2,0,0',
+    ),
+}
 
 LIDAR_SITE = 'lidar_rf'
 LIDAR_FRAME = NS + '_lidar_link'
@@ -92,9 +107,11 @@ def _setup(context, *args, **kwargs):
     nav2 = LaunchConfiguration('nav2').perform(context).lower() == 'true'
     slam = LaunchConfiguration('slam').perform(context).lower()
     mapfile = LaunchConfiguration('map').perform(context)
+    world_name = LaunchConfiguration('world').perform(context)
+    world = WORLDS[world_name]
 
     desc = get_package_share_directory(DESC_PKG)
-    scene_path = os.path.join(desc, 'robots', SCENE)
+    scene_path = os.path.join(desc, 'robots', world['scene'])
     lidar = _lidar_geometry(os.path.join(desc, 'robots', 'husky_panda_hand.xml'))
 
     with open(os.path.join(desc, 'robots', RVIZ_URDF)) as f:
@@ -162,8 +179,13 @@ def _setup(context, *args, **kwargs):
 
     if nav2:
         if slam != 'true' and not mapfile:
-            mapfile = write_box_map(parse_obstacles(scene_path, OBSTACLE_PREFIX),
-                                    os.path.join(cache_dir(), os.path.splitext(SCENE)[0]))
+            if world['map']:
+                pkg, rel = world['map']
+                mapfile = os.path.join(get_package_share_directory(pkg), rel)
+            else:
+                mapfile = write_box_map(
+                    parse_obstacles(scene_path, OBSTACLE_PREFIX),
+                    os.path.join(cache_dir(), os.path.splitext(world['scene'])[0]))
         nodes.append(
             IncludeLaunchDescription(
                 PythonLaunchDescriptionSource(os.path.join(
@@ -174,7 +196,7 @@ def _setup(context, *args, **kwargs):
                     'map': mapfile,
                     'slam': slam,
                     'rviz': rviz,
-                    'initial_pose': '0,0,0',
+                    'initial_pose': world['initial_pose'],
                 }.items()))
 
     return nodes
@@ -182,6 +204,8 @@ def _setup(context, *args, **kwargs):
 
 def generate_launch_description():
     return LaunchDescription([
+        DeclareLaunchArgument('world', default_value='box', choices=list(WORLDS),
+                              description='box: obs_* box scene, cleanroom: cleanroom world'),
         DeclareLaunchArgument('rviz', default_value='true',
                               description='Launch RViz'),
         DeclareLaunchArgument('viz', default_value='false',
