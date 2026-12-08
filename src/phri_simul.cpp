@@ -84,6 +84,7 @@ int main(int argc, char **argv)
     /////////////// Nav2 (mode 106) ///////////////
     auto cmd_vel_sub = node_->create_subscription<geometry_msgs::msg::Twist>(
         "cmd_vel", 10, &cmdVelCallback);
+    if (ismobile_) meas_marker_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("meas_markers", 1);
     if (ismobile_ && ispublishodom) odom_pub_ = node_->create_publisher<nav_msgs::msg::Odometry>("odom", 10);
 
     // msg 
@@ -171,6 +172,7 @@ int main(int argc, char **argv)
         // get state
         getEEState();                                     //obtained from "robot_->position", and publish for monitoring              
         if (ismobile_) getBaseState();                    //obtained from "robot_->getMobilePosition", and publish for monitoring
+        publishArmReachMarker();
 
         // ************ object estimation *************** //               
         vel_accel_pub();        
@@ -412,6 +414,34 @@ void simCommandCallback(const std_msgs::msg::String::SharedPtr msg){
 void simTimeCallback(const std_msgs::msg::Float32::SharedPtr msg){
     mujoco_time_ = msg->data;
     time_ = mujoco_time_;
+}
+
+// Arm reach region (cylinder around panda_link0) for the measurement points. The points themselves are
+// drawn by icir_cleanroom meas_points_node on the same topic.
+// Attached to the RViz arm mount frame (<ns>_rviz_panda_link0), so it moves and turns with the drawn robot.
+void publishArmReachMarker(){
+    static int cnt = 0;
+    if (!meas_marker_pub_ || (cnt++ % 100) != 0) return;   // 1 kHz loop -> 10 Hz
+
+    const double zmin = ctrl_->meas_z_min(), zmax = ctrl_->meas_z_max();
+    visualization_msgs::msg::Marker c;
+    c.header.frame_id = group_name + "_rviz_panda_link0";   // z up, same height as the controller's check; stamp 0 -> latest TF
+    c.ns = "arm_reach";
+    c.id = 0;
+    c.type = visualization_msgs::msg::Marker::CYLINDER;
+    c.action = visualization_msgs::msg::Marker::ADD;
+    c.pose.orientation.w = 1.0;
+    c.pose.position.z = 0.5*(zmin + zmax);
+    c.scale.x = c.scale.y = 2.0*ctrl_->meas_reach_radius();
+    c.scale.z = zmax - zmin;
+    c.color.r = 0.2f;
+    c.color.g = 0.5f;
+    c.color.b = 1.0f;
+    c.color.a = 0.15f;
+
+    visualization_msgs::msg::MarkerArray arr;
+    arr.markers.push_back(c);
+    meas_marker_pub_->publish(arr);
 }
 
 void JointStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg){ 

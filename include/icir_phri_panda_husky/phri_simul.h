@@ -26,6 +26,7 @@
 #include "geometry_msgs/msg/vector3.hpp"
 #include "geometry_msgs/msg/wrench.hpp"
 #include "nav_msgs/msg/odometry.hpp"
+#include "visualization_msgs/msg/marker_array.hpp"
 #include "icir_phri_msgs/msg/object_parameter.hpp"
 
 // System — keyboard_fd() 가 /dev/tty 를 여는 데 쓴다
@@ -84,6 +85,10 @@ void getBaseState();
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
 int odom_decim_ = 0;
 void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
+
+// arm reach cylinder for the measurement points (RViz, 10 Hz)
+rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr meas_marker_pub_;
+void publishArmReachMarker();
 void odom_publish(const sensor_msgs::msg::JointState& msg, const builtin_interfaces::msg::Time& stamp);
 ////////////////////////////////////////////////////////
 

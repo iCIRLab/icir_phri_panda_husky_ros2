@@ -240,7 +240,18 @@ namespace RobotController{
         cout << " " << endl;
         cout << "Fh_local_" << endl;
         cout << Fh_local_ << endl;    
+
+        if (ismobile_) loadMeasReach();
     }      
+
+    // Arm reach region for the measurement points.
+    void FrankaHuskyWrapper::loadMeasReach(){
+        meas_reach_radius_ = declare_or_get<double>("meas_reach_radius", 0.75);  // [m] horizontal, from panda_link0
+        meas_z_min_        = declare_or_get<double>("meas_z_min", -0.3);         // [m] height rel. to panda_link0
+        meas_z_max_        = declare_or_get<double>("meas_z_max",  0.5);
+        RCLCPP_INFO(node_->get_logger(), "[meas] reach r=%.2f m, dz=[%.2f, %.2f] m (from panda_link0)",
+                    meas_reach_radius_, meas_z_min_, meas_z_max_);
+    }
 
     void FrankaHuskyWrapper::EstimationMotion(){ 
         //define hGr matrix in local coordinate

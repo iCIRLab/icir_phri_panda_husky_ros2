@@ -146,6 +146,11 @@ namespace RobotController{
             void setMujocoObstacles(); // fill path-planner request from the /<ns>/obstacles rosparam (auto-loaded from mujoco obs_* geoms)
             void navcmd_update(double v, double w); // Nav2 cmd_vel (base frame: v [m/s], w [rad/s]) for mode 106
 
+            // arm reach, for monitoring (RViz cylinder)
+            double meas_reach_radius() const { return meas_reach_radius_; }
+            double meas_z_min() const { return meas_z_min_; }
+            double meas_z_max() const { return meas_z_max_; }
+
             int ctrltype(){
                 return ctrl_mode_;
             }
@@ -206,6 +211,11 @@ namespace RobotController{
             double   nav_cmd_timeout_, nav_max_lin_vel_, nav_max_ang_vel_, nav_max_lin_acc_, nav_max_ang_acc_;
             double   nav_kp_v_, nav_ki_v_, nav_kp_w_, nav_ki_w_, nav_max_wheel_tau_;
             double   nav_wheel_brake_;                   // wheel damping when idle [Nm/(rad/s)]
+
+            // arm reach region for the measurement points
+            // reach: horizontal distance from panda_link0 <= radius, height above panda_link0 in [z_min, z_max]
+            double meas_reach_radius_{0.75}, meas_z_min_{-0.3}, meas_z_max_{0.5};
+            void loadMeasReach();
 
             //hqp
             std::shared_ptr<icirhqp::robot::RobotWrapper> robot_;
