@@ -98,6 +98,10 @@ namespace RobotController{
         //This offset is applied to both reference (in this code) and feedback (in task_se3_equality.cpp)        
         if (isrobotiq_) joint7_to_finger_ = 0.247; //0.247 (z-axis) = 0.222(distance from link7 to left_inner_finger) + 0.025(finger center length)         
         else            joint7_to_finger_ = 0.2054; //0.2054 (z-axis) = 0.107(distance from link7 to EE) + 0.0584(hand length) + 0.04(finger length)          
+        // other tools (e.g. the gas sensor of the Nav2 scenes, 0.299) set the joint7 -> EE offset directly
+        const double ee_offset_z = declare_or_get<double>("ee_offset_z", -1.0);
+        if (ee_offset_z > 0.0) joint7_to_finger_ = ee_offset_z;
+        RCLCPP_INFO(node_->get_logger(), "EE offset (joint7 -> EE, z): %.4f m", joint7_to_finger_);
         this->eeoffset_update(); 
         
         this->R_joint7();   //make rotation matrix of joint7 from global to local          
@@ -128,7 +132,20 @@ namespace RobotController{
         // 그 자체였다. 값이 같으므로 의도대로 바로 넘긴다.
         eeTask_->Kp(ee_gain);
         // eeTask_->Kd(2.0*eeTask_->Kp().cwiseSqrt());        
-        eeTask_->Kd(1.0*eeTask_->Kp().cwiseSqrt());                        
+        eeTask_->Kd(1.0*eeTask_->Kp().cwiseSqrt());
+
+        // mode 106 measurement: EE tip position only (translation rows; mobile task errors are in the
+        // world-oriented frame). A separate task with the mask set once here, before its first compute:
+        // TaskSE3Equality::setMask sizes the constraint from m_J_local.cols(), which drops from nv to
+        // nv-3 after the first compute on the mobile robot -> calling setMask later breaks the task.
+        eePosTask_ = std::make_shared<TaskSE3Equality>("task-se3-pos", *robot_, "panda_joint7", ee_offset_);
+        eePosTask_->Kp(ee_gain);
+        eePosTask_->Kd(1.0*eePosTask_->Kp().cwiseSqrt());
+        {
+            VectorXd mask = VectorXd::Zero(6);
+            mask.head<3>().setOnes();
+            eePosTask_->setMask(mask);
+        }                        
 
         torqueBoundsTask_ = std::make_shared<TaskJointBounds>("task-torque-bounds", *robot_);
         icirhqp::math::Vector dq_max = 500000.0*icirhqp::math::Vector::Ones(na_);
@@ -148,6 +165,7 @@ namespace RobotController{
 
             // mode 106: base accel fixed to the Nav2 reference
             wheelAccTask_ = std::make_shared<TaskWheelAcc>("task-wheel-acc", *robot_);
+
         }
 
         // trajecotries
@@ -250,9 +268,9 @@ namespace RobotController{
         cout << Fh_local_ << endl;    
 
         if (ismobile_) loadMeasReach();
-    }      
+    }
 
-    // Arm reach region for the measurement points.
+    // Arm reach region for the measurement points (the points come later by topic: setMeasPoints).
     void FrankaHuskyWrapper::loadMeasReach(){
         meas_reach_radius_ = declare_or_get<double>("meas_reach_radius", 0.75);  // [m] horizontal, from panda_link0
         meas_z_min_        = declare_or_get<double>("meas_z_min", -0.3);         // [m] height rel. to panda_link0
@@ -260,6 +278,134 @@ namespace RobotController{
         RCLCPP_INFO(node_->get_logger(), "[meas] reach r=%.2f m, dz=[%.2f, %.2f] m (from panda_link0)",
                     meas_reach_radius_, meas_z_min_, meas_z_max_);
     }
+
+    // Measurement points from icir_cleanroom meas_points_node. Kept until the arm is free (updateMeasReach).
+    void FrankaHuskyWrapper::setMeasPoints(const std::vector<Eigen::Vector3d>& points){
+        meas_points_pending_ = points;
+        meas_points_new_ = true;
+    }
+
+    // Panda joint ranges (husky_panda_hand.xml)
+    static const double kArmLo[7] = {-2.8973, -1.7628, -2.8973, -3.0718, -2.8973, -0.0175, -2.8973};
+    static const double kArmHi[7] = { 2.8973,  1.7628,  2.8973, -0.0698,  2.8973,  3.7525,  2.8973};
+
+    // Mode 106: extend the arm to measurement point idx. Only the EE tip position matters (any
+    // orientation), so the EE task keeps the 3 translation rows only (mask). The EE reference goes
+    // from the current EE position to the point in meas_extend_time and then stays there (world-fixed).
+    // The task is added at priority 0 (like modes 2/4); the wheel accel stays fixed, so the arm alone
+    // keeps the tip on the point while the base drives on. The posture task (ready) shapes the null space.
+    // Offline check (straight pass at 0.1 m/s): joint margin > 0.15 rad over the whole reach window;
+    // fixed-orientation versions (side / down) ran into joint limits.
+    void FrankaHuskyWrapper::startMeasExtend(int idx){
+        meas_done_[idx] = true;   // one try per pass (re-armed when the point leaves the reach)
+        meas_H_start_ = robot_->position(data_, robot_->model().getJointId("panda_joint7")) * T_offset_;
+
+        eePosTask_->setDesiredinertia(MatrixXd::Identity(6,6));
+        tsid_->addMotionTask(*eePosTask_, 1.0, 0);               // reference set every tick by updateMeasHold
+
+        nav_meas_idx_ = idx;
+        nav_meas_retracting_ = false;
+        nav_meas_t0_  = time_;
+        updateMeasHold();   // reference before this tick's solve
+
+        const Vector3d p = meas_points_[idx];
+        RCLCPP_INFO(node_->get_logger(),
+            "[106] extend to point %d (%.2f, %.2f, %.2f): EE tip position only, %.1f s, base(%.2f, %.2f, %.2f)",
+            idx, p(0), p(1), p(2), meas_extend_time_, state_.q_(0), state_.q_(1), state_.q_(2));
+    }
+
+    // Every tick while extended: EE reference = point (pinocchio world), blended in from the EE position
+    // at the start. Rotation rows are masked, so the reference rotation is only a placeholder.
+    void FrankaHuskyWrapper::updateMeasHold(){
+        const Vector3d p = meas_points_[nav_meas_idx_] - Vector3d(0.0, 0.0, mj_base_z_);   // MuJoCo -> pinocchio world
+        const double s = std::min((time_ - nav_meas_t0_) / std::max(meas_extend_time_, 1e-3), 1.0);
+        const double tau = 3.0*s*s - 2.0*s*s*s;
+        const Vector3d p_ref = meas_H_start_.translation() + tau * (p - meas_H_start_.translation());
+
+        sampleEE_.pos.head<3>() = p_ref;
+        sampleEE_.pos.tail<9>() = Map<const Eigen::Matrix<double, 9, 1>>(meas_H_start_.rotation().data());
+        sampleEE_.vel.setZero();
+        sampleEE_.acc.setZero();
+        eePosTask_->setReference(sampleEE_);
+
+        // hold error log (MuJoCo world): tip - point, also along / across the base heading
+        if (s >= 1.0){
+            const Vector3d tip = (robot_->position(data_, robot_->model().getJointId("panda_joint7")) * T_offset_).translation();
+            const Vector3d e = tip - p;
+            const double th = state_.q_(2);
+            RCLCPP_INFO_THROTTLE(node_->get_logger(), *node_->get_clock(), 500,
+                "[106] hold point %d: tip-point (%.3f, %.3f, %.3f) m |e|=%.3f, along heading %+.3f, across %+.3f, base v=%.2f yaw=%.2f",
+                nav_meas_idx_, e(0), e(1), e(2), e.norm(),
+                cos(th)*e(0) + sin(th)*e(1), -sin(th)*e(0) + cos(th)*e(1), nav_v_ref_, th);
+        }
+
+        // Retract when the point leaves the reach (larger radius than the extend check, hysteresis)
+        // or a joint gets close to its limit
+        const Vector3d d = meas_points_[nav_meas_idx_] - link0_world_;
+        const double dxy = d.head<2>().norm();
+        int jmin = 0;
+        double mg = 1e9;
+        for (int j = 0; j < 7; j++){
+            const double m = std::min(state_.q_(5+j) - kArmLo[j], kArmHi[j] - state_.q_(5+j));
+            if (m < mg){ mg = m; jmin = j; }
+        }
+        char reason[96];
+        if (dxy > meas_retract_radius_ || d(2) < meas_z_min_ || d(2) > meas_z_max_){
+            std::snprintf(reason, sizeof(reason), "out of reach (dxy=%.2f m, dz=%.2f m)", dxy, d(2));
+            startMeasRetract(reason);
+        }
+        else if (mg < meas_retract_margin_){
+            std::snprintf(reason, sizeof(reason), "joint%d near its limit (%.2f rad)", jmin + 1, mg);
+            startMeasRetract(reason);
+        }
+    }
+
+    // Retract: EE task off, joint-space move back to the ready posture (posture task, priority 1).
+    // The base keeps driving.
+    void FrankaHuskyWrapper::startMeasRetract(const std::string & reason){
+        tsid_->removeTask("task-se3-pos");
+
+        trajPosture_Cubic_->setInitSample(state_.q_.tail(7));
+        trajPosture_Cubic_->setGoalSample(q_ready_);
+        trajPosture_Cubic_->setDuration(meas_retract_time_);
+        trajPosture_Cubic_->setStartTime(time_);
+
+        nav_meas_retracting_ = true;
+        nav_meas_t0_ = time_;
+        RCLCPP_INFO(node_->get_logger(), "[106] retract from point %d: %s, %.1f s to ready, base(%.2f, %.2f, %.2f)",
+                    nav_meas_idx_, reason.c_str(), meas_retract_time_,
+                    state_.q_(0), state_.q_(1), state_.q_(2));
+    }
+
+    // Reach check of each measurement point (every tick, all modes). Logs only on enter/leave.
+    void FrankaHuskyWrapper::updateMeasReach(){
+        // new point list: apply only when the arm is not at a point (indices would change under it)
+        if (meas_points_new_ && nav_meas_idx_ < 0){
+            meas_points_ = meas_points_pending_;
+            meas_in_reach_.assign(meas_points_.size(), false);
+            meas_done_.assign(meas_points_.size(), false);
+            meas_points_new_ = false;
+            RCLCPP_INFO(node_->get_logger(), "[meas] %d point(s) received", (int)meas_points_.size());
+            for (size_t i = 0; i < meas_points_.size(); i++)
+                RCLCPP_INFO(node_->get_logger(), "[meas]   point %d (%.2f, %.2f, %.2f)", (int)i,
+                            meas_points_[i](0), meas_points_[i](1), meas_points_[i](2));
+        }
+
+        link0_world_ = robot_->framePosition(data_, robot_->model().getFrameId("panda_link0")).translation();
+        link0_world_(2) += mj_base_z_;
+
+        for (size_t i = 0; i < meas_points_.size(); i++){
+            const Vector3d d = meas_points_[i] - link0_world_;
+            const double dxy = d.head<2>().norm();
+            const bool in = (dxy <= meas_reach_radius_) && (d(2) >= meas_z_min_) && (d(2) <= meas_z_max_);
+            if (in != meas_in_reach_[i]){
+                meas_in_reach_[i] = in;
+                RCLCPP_INFO(node_->get_logger(), "[meas] point %d %s reach: dxy=%.2f m, dz=%.2f m, base(%.2f, %.2f, %.2f)",
+                            (int)i, in ? "IN" : "OUT of", dxy, d(2),
+                            state_.q_(0), state_.q_(1), state_.q_(2));
+            }
+        }
+    }      
 
     void FrankaHuskyWrapper::EstimationMotion(){ 
         //define hGr matrix in local coordinate
@@ -373,6 +519,7 @@ namespace RobotController{
         double theta = atan2(2.* (msg.position[5] * msg.position[4] + msg.position[6] * msg.position[3]), 1- 2.*(pow( msg.position[6], 2) + pow(msg.position[5], 2))); //odom yaw
         state_.q_(2) = theta;
         state_.v_(2) = msg.velocity[5];
+        mj_base_z_   = msg.position[2];   // free joint z (for world-frame measurement points)
 
         // only for front wheel (not used)
         state_.q_(3) = msg.position[7];
@@ -439,6 +586,7 @@ namespace RobotController{
         tsid_->removeTask("task-posture");
         tsid_->removeTask("task-torque-bounds");
         tsid_->removeTask("task-wheel-acc");
+        tsid_->removeTask("task-se3-pos");
     }
 
     void FrankaHuskyWrapper::initPostureTraj(double duration, JointMoveType type){
@@ -592,6 +740,7 @@ namespace RobotController{
         time_ = time;
 
         robot_->computeAllTerms(data_, state_.q_, state_.v_);
+        if (ismobile_) updateMeasReach();
         // robot_->computeAllTerms_ABA(data_, state_.q_, state_.v_, state_.tau_); //to try to use data.ddq (only computed from ABA) However,the ddq value with ABA is not reasonalbe.        
 
         //---------------------------------------------------------------------------------------------------------//  
@@ -1558,6 +1707,15 @@ namespace RobotController{
                 nav_prev_time_ = time_;
                 nav_wheel_acc_.setZero();
 
+                // measurement (EE goal = point - standoff along the approach direction)
+                meas_extend_time_  = declare_or_get<double>("meas_extend_time", 1.5);       // [s] EE to the point
+                meas_retract_radius_ = declare_or_get<double>("meas_retract_radius", 0.8);  // [m] > meas_reach_radius
+                meas_retract_margin_ = declare_or_get<double>("meas_retract_margin", 0.1);  // [rad] joint limit margin
+                meas_retract_time_   = declare_or_get<double>("meas_retract_time", 1.5);    // [s] back to ready
+                nav_meas_idx_   = -1;
+                nav_meas_retracting_ = false;
+                meas_done_.assign(meas_points_.size(), false);
+
                 mode_change_ = false;
                 RCLCPP_INFO(node_->get_logger(),
                     "[106] Nav2 cmd_vel following (HQP, Panda ready posture): base(%.2f, %.2f, %.2f), limits v=%.2f w=%.2f, wheel torque %.0f Nm",
@@ -1571,6 +1729,7 @@ namespace RobotController{
                 nav_prev_time_ = time_;
 
                 // 1) Latest cmd_vel (stop on timeout) with velocity/accel limits
+                //    (no slow-down for measurement: the base keeps the Nav2 speed)
                 v_cmd = std::clamp(nav_v_cmd_, -nav_max_lin_vel_, nav_max_lin_vel_);
                 w_cmd = std::clamp(nav_w_cmd_, -nav_max_ang_vel_, nav_max_ang_vel_);
                 if (time_ - nav_cmd_time_ > nav_cmd_timeout_) v_cmd = w_cmd = 0.0;
@@ -1594,24 +1753,42 @@ namespace RobotController{
                 wheelAccTask_->setWheelAcc(nav_wheel_acc_(0), nav_wheel_acc_(1));   // QP에 바퀴 가속도 고정
             }
 
+            if (ismobile_) {
+                // 3) Measurement: extend to the first new point in reach.
+                //    A measured point is armed again once it has left the reach, so it is measured
+                //    every time the robot passes by (but not re-extended right after a joint-limit retract).
+                for (size_t i = 0; i < meas_done_.size(); i++)
+                    if (meas_done_[i] && !meas_in_reach_[i] && (int)i != nav_meas_idx_) meas_done_[i] = false;
+                if (nav_meas_idx_ < 0) {
+                    for (size_t i = 0; i < meas_in_reach_.size(); i++)
+                        if (meas_in_reach_[i] && !meas_done_[i]) { startMeasExtend((int)i); break; }
+                }
+                else if (nav_meas_idx_ >= 0 && !nav_meas_retracting_) updateMeasHold();   // may start the retract
+                else if (nav_meas_retracting_ && time_ - nav_meas_t0_ >= meas_retract_time_) {
+                    RCLCPP_INFO(node_->get_logger(), "[106] point %d done, arm at ready", nav_meas_idx_);
+                    nav_meas_idx_ = -1;
+                    nav_meas_retracting_ = false;
+                }
+            }
+
             // Arm: posture task, base accel fixed (torque_ = HQP accelerations [wheel 2, arm 7];
             // the wheel entries are replaced by the wheel torques below)
             updateAndSolve();
 
             if (ismobile_) {
-                // 3) Measured base velocity (forward speed, yaw rate)
+                // 4) Measured base velocity (forward speed, yaw rate)
                 const double th = state_.q_(2);
                 const double v_meas = cos(th)*state_.v_(0) + sin(th)*state_.v_(1);
                 const double w_meas = state_.v_(2);
 
                 const bool idle = (v_cmd == 0.0 && w_cmd == 0.0 && nav_v_ref_ == 0.0 && nav_w_ref_ == 0.0);
                 if (idle) {
-                    // 4a) Idle: brake the wheels (front left, front right) so the base does not drift
+                    // 5a) Idle: brake the wheels (front left, front right) so the base does not drift
                     nav_i_v_ = nav_i_w_ = 0.0;
                     for (int i = 0; i < 2; i++)
                         state_.torque_(i) = std::clamp(-nav_wheel_brake_*state_.v_(3+i), -nav_max_wheel_tau_, nav_max_wheel_tau_);
                 } else {
-                    // 4b) Moving: PI on base velocity with anti-windup
+                    // 5b) Moving: PI on base velocity with anti-windup
                     const double e_v = nav_v_ref_ - v_meas;
                     const double e_w = nav_w_ref_ - w_meas;
                     nav_i_v_ = std::clamp(nav_i_v_ + e_v*dt, -nav_max_wheel_tau_/nav_ki_v_, nav_max_wheel_tau_/nav_ki_v_);

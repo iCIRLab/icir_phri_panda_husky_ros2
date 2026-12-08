@@ -147,7 +147,12 @@ namespace RobotController{
             void setMujocoObstacles(); // fill path-planner request from the /<ns>/obstacles rosparam (auto-loaded from mujoco obs_* geoms)
             void navcmd_update(double v, double w); // Nav2 cmd_vel (base frame: v [m/s], w [rad/s]) for mode 106
 
+            // measurement points (MuJoCo world = map frame), from icir_cleanroom meas_points_node (/<ns>/meas_points).
+            // Applied when the arm is not at a point (an index change mid-reach would point at another point).
+            void setMeasPoints(const std::vector<Eigen::Vector3d>& points);
+
             // arm reach, for monitoring (RViz cylinder)
+            const Eigen::Vector3d& link0_world() const { return link0_world_; }
             double meas_reach_radius() const { return meas_reach_radius_; }
             double meas_z_min() const { return meas_z_min_; }
             double meas_z_max() const { return meas_z_max_; }
@@ -215,10 +220,31 @@ namespace RobotController{
             double   nav_wheel_brake_;                   // wheel damping when idle [Nm/(rad/s)]
             Eigen::Vector2d nav_wheel_acc_{Eigen::Vector2d::Zero()}; // model wheel accel given to the HQP [rad/s^2]
 
-            // arm reach region for the measurement points
+            // measurement points (MuJoCo world frame) and arm reach check
             // reach: horizontal distance from panda_link0 <= radius, height above panda_link0 in [z_min, z_max]
+            std::vector<Eigen::Vector3d> meas_points_;
+            std::vector<bool>            meas_in_reach_;
+            std::vector<Eigen::Vector3d> meas_points_pending_;   // received, waiting until the arm is free
+            bool   meas_points_new_{false};
             double meas_reach_radius_{0.75}, meas_z_min_{-0.3}, meas_z_max_{0.5};
+            Eigen::Vector3d link0_world_{Eigen::Vector3d::Zero()}; // panda_link0 in the MuJoCo world
+            double mj_base_z_{0.0};   // MuJoCo base height (the pinocchio model is planar, base z = 0)
             void loadMeasReach();
+            void updateMeasReach();
+
+            // mode 106 measurement: when a point comes into reach, extend the arm (no slow-down) and keep the
+            // EE tip on the point (position only, any orientation) while the base drives on; retract to the
+            // ready posture when the point leaves the reach (meas_retract_radius) or a joint nears its limit
+            int    nav_meas_idx_{-1};          // point being measured (-1: none, arm at ready)
+            bool   nav_meas_retracting_{false};// arm going back to ready (EE task off)
+            double nav_meas_t0_{0.0};          // extension / retract start time [s]
+            double meas_extend_time_;
+            double meas_retract_radius_, meas_retract_margin_, meas_retract_time_;
+            std::vector<bool> meas_done_;      // tried in this pass (re-armed when the point leaves the reach)
+            pinocchio::SE3 meas_H_start_;      // EE pose at the extension start (blend from here)
+            void startMeasExtend(int idx);
+            void updateMeasHold();
+            void startMeasRetract(const std::string & reason);
 
             //hqp
             std::shared_ptr<icirhqp::robot::RobotWrapper> robot_;
@@ -229,6 +255,7 @@ namespace RobotController{
             
             std::shared_ptr<icirhqp::tasks::TaskJointPosture> postureTask_;
             std::shared_ptr<icirhqp::tasks::TaskSE3Equality> eeTask_;
+            std::shared_ptr<icirhqp::tasks::TaskSE3Equality> eePosTask_;   // mode 106: EE tip position only
             std::shared_ptr<icirhqp::tasks::TaskJointBounds> torqueBoundsTask_;            
             std::shared_ptr<icirhqp::tasks::TaskMobileEquality> mobileTask_ori_, mobileTask_trans_;
             std::shared_ptr<TaskWheelAcc> wheelAccTask_;   // mode 106: base accel fixed to the Nav2 reference

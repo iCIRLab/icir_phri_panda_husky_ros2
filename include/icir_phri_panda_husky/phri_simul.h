@@ -23,6 +23,7 @@
 #include "geometry_msgs/msg/transform.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
 #include "geometry_msgs/msg/twist.hpp"
+#include "geometry_msgs/msg/pose_array.hpp"
 #include "geometry_msgs/msg/vector3.hpp"
 #include "geometry_msgs/msg/wrench.hpp"
 #include "nav_msgs/msg/odometry.hpp"
@@ -59,6 +60,7 @@ sensor_msgs::msg::JointState base_state_msg_;
 
 double mujoco_time_, time_, dt, est_time_;
 bool isgrasp_, ismobile_, issimulation_, isrobotiq_, iscalibration_;
+bool joint_state_received_ = false;   // first mujoco joint_states arrived (initial_mode waits for it)
 Eigen::VectorXd franka_qacc_, husky_qacc_, robot_nle_, robot_g_, franka_torque_, Fext_cali_;
 Eigen::MatrixXd robot_mass_, robot_J_local_, robot_dJ_local_, robot_J_world_;
 string group_name;
@@ -95,7 +97,8 @@ void odom_update(const sensor_msgs::msg::JointState& msg);
 
 void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
 
-// arm reach cylinder for the measurement points (RViz, 10 Hz)
+// measurement points (from icir_cleanroom meas_points_node) and arm reach cylinder (RViz, 10 Hz)
+void measPointsCallback(const geometry_msgs::msg::PoseArray::SharedPtr msg);
 rclcpp::Publisher<visualization_msgs::msg::MarkerArray>::SharedPtr meas_marker_pub_;
 void publishArmReachMarker();
 void odom_publish(const sensor_msgs::msg::JointState& msg, const builtin_interfaces::msg::Time& stamp);
