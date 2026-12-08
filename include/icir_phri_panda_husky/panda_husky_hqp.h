@@ -27,6 +27,7 @@
 #include <icir_hqp_controller/tasks/task_joint_posture.hpp>
 #include <icir_hqp_controller/tasks/task_joint_bound.hpp>
 #include <icir_hqp_controller/tasks/task_mobile_base.hpp>
+#include "icir_phri_panda_husky/task_wheel_acc.hpp"
 #include <icir_hqp_controller/trajectory/trajectory_euclidian.hpp>
 #include <icir_hqp_controller/trajectory/trajectory_se3.hpp>
 #include <icir_hqp_controller/solver/solver_HQP_factory.hxx>
@@ -178,7 +179,7 @@ namespace RobotController{
 
             int ctrl_mode_;
             Eigen::VectorXd q_ref_;
-            Eigen::VectorXd q_ready_;   // ready posture (key r)
+            Eigen::VectorXd q_ready_;   // ready posture (key r; mode 106 holds the arm here)
             pinocchio::SE3 H_ee_ref_, H_mobile_ref_, T_offset_, T_vel_;
             Vector3d ee_offset_, obj_length_global_, obj_length_local_;
             MatrixXd Adj_mat_, hGr_local_, hGr_local_Null_, hGr_local_pinv_, R_joint7_atHome_, R_joint7_atTask_;
@@ -203,7 +204,7 @@ namespace RobotController{
             double   wbd_duration_;
             WBDMoveType wbd_move_type_;
 
-            // mode 106 (Nav2 cmd_vel following, base only)
+            // mode 106 (Nav2 cmd_vel following, arm posture by HQP)
             double   nav_v_cmd_{0.0}, nav_w_cmd_{0.0};   // latest cmd_vel (base frame)
             double   nav_cmd_time_{-1.0e9};              // time of latest cmd_vel [s]
             double   nav_prev_time_{0.0};                // previous loop time [s] (sim time)
@@ -212,6 +213,7 @@ namespace RobotController{
             double   nav_cmd_timeout_, nav_max_lin_vel_, nav_max_ang_vel_, nav_max_lin_acc_, nav_max_ang_acc_;
             double   nav_kp_v_, nav_ki_v_, nav_kp_w_, nav_ki_w_, nav_max_wheel_tau_;
             double   nav_wheel_brake_;                   // wheel damping when idle [Nm/(rad/s)]
+            Eigen::Vector2d nav_wheel_acc_{Eigen::Vector2d::Zero()}; // model wheel accel given to the HQP [rad/s^2]
 
             // arm reach region for the measurement points
             // reach: horizontal distance from panda_link0 <= radius, height above panda_link0 in [z_min, z_max]
@@ -229,6 +231,7 @@ namespace RobotController{
             std::shared_ptr<icirhqp::tasks::TaskSE3Equality> eeTask_;
             std::shared_ptr<icirhqp::tasks::TaskJointBounds> torqueBoundsTask_;            
             std::shared_ptr<icirhqp::tasks::TaskMobileEquality> mobileTask_ori_, mobileTask_trans_;
+            std::shared_ptr<TaskWheelAcc> wheelAccTask_;   // mode 106: base accel fixed to the Nav2 reference
 
             std::shared_ptr<icirhqp::trajectory::TrajectoryEuclidianCubic> trajPosture_Cubic_;
             std::shared_ptr<icirhqp::trajectory::TrajectoryEuclidianConstant> trajPosture_Constant_;

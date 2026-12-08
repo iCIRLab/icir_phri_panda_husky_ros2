@@ -145,6 +145,9 @@ namespace RobotController{
             mobileTask_trans_ = std::make_shared<TaskMobileEquality>("task-mobile-trans", *robot_, false); //trans
             mobileTask_trans_->Kp(400.0*Vector3d::Ones());
             mobileTask_trans_->Kd(2.0*mobileTask_trans_->Kp().cwiseSqrt());
+
+            // mode 106: base accel fixed to the Nav2 reference
+            wheelAccTask_ = std::make_shared<TaskWheelAcc>("task-wheel-acc", *robot_);
         }
 
         // trajecotries
@@ -435,6 +438,7 @@ namespace RobotController{
         tsid_->removeTask("task-se3");
         tsid_->removeTask("task-posture");
         tsid_->removeTask("task-torque-bounds");
+        tsid_->removeTask("task-wheel-acc");
     }
 
     void FrankaHuskyWrapper::initPostureTraj(double duration, JointMoveType type){
@@ -1518,12 +1522,20 @@ namespace RobotController{
         //---------------------------------------------------------------------------------------------------------//
         //------------------------------------- Nav2 cmd_vel following --------------------------------------------//
         //---------------------------------------------------------------------------------------------------------//
-        // Base only, no HQP (like mode 0): the arm is not controlled; the Nav2 scene locks it at home
-        // (rigid body). The base follows Nav2 cmd_vel with a PI on the measured base velocity and the
-        // wheels are braked when idle. Whole-body control with Nav2 is reserved for mode 107.
+        // Base follows Nav2 cmd_vel outside the HQP: a PI on the measured base velocity gives the wheel
+        // torques, which replace the wheel entries of the HQP result (wheels braked when idle).
+        // Arm holds the ready posture via HQP. The base acceleration is given to the QP as a fixed
+        // value (task-wheel-acc, priority 0), so the arm tasks are solved with the arm only.
         if (ctrl_mode_ == 106){ //9
             if (mode_change_){
                 resetAllTasks();
+
+                tsid_->addMotionTask(*postureTask_, 1e-6, 1);
+                tsid_->addMotionTask(*torqueBoundsTask_, 1.0, 0);
+                if (ismobile_) tsid_->addMotionTask(*wheelAccTask_, 1.0, 0);
+
+                // arm: current -> ready posture (no motion when started from the home keyframe)
+                initPostureTraj(2.0, JointMoveType::Ready);
 
                 // Limits and gains (ROS params, defaults below)
                 nav_cmd_timeout_   = declare_or_get<double>("nav_cmd_timeout", 0.5);        // [s]
@@ -1544,41 +1556,62 @@ namespace RobotController{
                 nav_i_v_ = nav_i_w_ = 0.0;
                 nav_cmd_time_  = -1.0e9;  // ignore cmd_vel received before entering
                 nav_prev_time_ = time_;
+                nav_wheel_acc_.setZero();
 
                 mode_change_ = false;
                 RCLCPP_INFO(node_->get_logger(),
-                    "[106] Nav2 cmd_vel following (base only): base(%.2f, %.2f, %.2f), limits v=%.2f w=%.2f, wheel torque %.0f Nm",
+                    "[106] Nav2 cmd_vel following (HQP, Panda ready posture): base(%.2f, %.2f, %.2f), limits v=%.2f w=%.2f, wheel torque %.0f Nm",
                     state_.q_(0), state_.q_(1), state_.q_(2), nav_max_lin_vel_, nav_max_ang_vel_, nav_max_wheel_tau_);
             }
 
-            // Arm: no control (zero acceleration); the scene lock holds it
-            state_.torque_.tail(ismobile_ ? na_-2 : na_).setZero();
-
+            double v_cmd = 0.0, w_cmd = 0.0, dt = 0.0;
             if (ismobile_) {
                 // Use the real sim-time step; only guard against large jumps (e.g. sim reset)
-                const double dt = std::clamp(time_ - nav_prev_time_, 0.0, 0.1);
+                dt = std::clamp(time_ - nav_prev_time_, 0.0, 0.1);
                 nav_prev_time_ = time_;
 
                 // 1) Latest cmd_vel (stop on timeout) with velocity/accel limits
-                double v_cmd = std::clamp(nav_v_cmd_, -nav_max_lin_vel_, nav_max_lin_vel_);
-                double w_cmd = std::clamp(nav_w_cmd_, -nav_max_ang_vel_, nav_max_ang_vel_);
+                v_cmd = std::clamp(nav_v_cmd_, -nav_max_lin_vel_, nav_max_lin_vel_);
+                w_cmd = std::clamp(nav_w_cmd_, -nav_max_ang_vel_, nav_max_ang_vel_);
                 if (time_ - nav_cmd_time_ > nav_cmd_timeout_) v_cmd = w_cmd = 0.0;
-                nav_v_ref_ += std::clamp(v_cmd - nav_v_ref_, -nav_max_lin_acc_*dt, nav_max_lin_acc_*dt);
-                nav_w_ref_ += std::clamp(w_cmd - nav_w_ref_, -nav_max_ang_acc_*dt, nav_max_ang_acc_*dt);
+                const double dv = std::clamp(v_cmd - nav_v_ref_, -nav_max_lin_acc_*dt, nav_max_lin_acc_*dt);
+                const double dw = std::clamp(w_cmd - nav_w_ref_, -nav_max_ang_acc_*dt, nav_max_ang_acc_*dt);
+                nav_v_ref_ += dv;
+                nav_w_ref_ += dw;
 
-                // 2) Measured base velocity (forward speed, yaw rate)
+                // 2) Base acceleration given to the HQP = reference acceleration (the base velocity PI
+                //    below keeps the base close to the reference).
+                //    Converted with the HQP model kinematics (RobotWrapper S: r = 0.165, b = 0.571/2,
+                //    v = r(wl+wr)/2, w = r(wr-wl)/(2b)), so the model base accel equals the reference.
+                //    The loop runs on wall time but time_ is sim time: on ticks where the sim has not stepped
+                //    yet, dt = 0. Keep the last value then (setting 0 made the value flicker every tick).
+                if (dt > 1e-6) {
+                    const double a_v = dv/dt;   // 선가속도
+                    const double a_w = dw/dt;   // 각가속도
+                    const double r_model = 0.165, b_model = 0.571/2.0;  // 바퀴 반지름, 바퀴 간격/2
+                    nav_wheel_acc_ << (a_v - b_model*a_w)/r_model, (a_v + b_model*a_w)/r_model; // 좌/우 바퀴 각가속도로 변환
+                }
+                wheelAccTask_->setWheelAcc(nav_wheel_acc_(0), nav_wheel_acc_(1));   // QP에 바퀴 가속도 고정
+            }
+
+            // Arm: posture task, base accel fixed (torque_ = HQP accelerations [wheel 2, arm 7];
+            // the wheel entries are replaced by the wheel torques below)
+            updateAndSolve();
+
+            if (ismobile_) {
+                // 3) Measured base velocity (forward speed, yaw rate)
                 const double th = state_.q_(2);
                 const double v_meas = cos(th)*state_.v_(0) + sin(th)*state_.v_(1);
                 const double w_meas = state_.v_(2);
 
                 const bool idle = (v_cmd == 0.0 && w_cmd == 0.0 && nav_v_ref_ == 0.0 && nav_w_ref_ == 0.0);
                 if (idle) {
-                    // 3a) Idle: brake the wheels (front left, front right) so the base does not drift
+                    // 4a) Idle: brake the wheels (front left, front right) so the base does not drift
                     nav_i_v_ = nav_i_w_ = 0.0;
                     for (int i = 0; i < 2; i++)
                         state_.torque_(i) = std::clamp(-nav_wheel_brake_*state_.v_(3+i), -nav_max_wheel_tau_, nav_max_wheel_tau_);
                 } else {
-                    // 3b) Moving: PI on base velocity with anti-windup
+                    // 4b) Moving: PI on base velocity with anti-windup
                     const double e_v = nav_v_ref_ - v_meas;
                     const double e_w = nav_w_ref_ - w_meas;
                     nav_i_v_ = std::clamp(nav_i_v_ + e_v*dt, -nav_max_wheel_tau_/nav_ki_v_, nav_max_wheel_tau_/nav_ki_v_);
