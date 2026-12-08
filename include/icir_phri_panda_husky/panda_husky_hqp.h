@@ -95,7 +95,7 @@ namespace RobotController{
             void Fext_update(const Vector6d& Fext); //for simulation & experiment
 
             void compute(const double &); // computation by hqp controller
-            void franka_output(VectorXd & qacc); // joint torque of franka 
+            void franka_output(VectorXd & qacc); // joint acceleration of Franka
             void husky_output(VectorXd & qvel); // joint velocity of husky
 
             void position(pinocchio::SE3 & oMi);

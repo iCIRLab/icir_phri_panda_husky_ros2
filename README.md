@@ -620,3 +620,18 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 **Jinseong Park**  
 [iCIR Lab, Chungnam National University](https://sites.google.com/view/icir-lab/)  
 js.park@cnu.ac.kr
+
+## Rear ballast
+
+The gas-detector robot model (`husky_panda_gas.xml`, `husky_panda_gas.urdf` and
+`husky_panda_gas_rviz_ns1.urdf` in `icir_panda_husky_description`) carries a fixed
+19.35 kg weight behind the Husky. It matches the simulated Panda assembly with its
+gas detector. Its position centres the front-to-rear and side-to-side load at the
+`home` arm pose. MuJoCo, the HQP model and RViz all use it.
+
+## Cleanroom gas mapping
+
+The cleanroom gas mapping that runs on this robot lives in
+[iCIRLab/icir_cleanroom_ros2](https://github.com/iCIRLab/icir_cleanroom_ros2)
+(`icir_cleanroom_mujoco_panda_husky`); its benchmark lives in
+[iCIRLab/icir_benchmark_ros2](https://github.com/iCIRLab/icir_benchmark_ros2).
