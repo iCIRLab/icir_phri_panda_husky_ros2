@@ -471,6 +471,7 @@ Modes are grouped by simulation scene; a few utilities work in **both**.
 | `gravity` | `g` | Gravity compensation mode |
 | `home` | `h` | Move to home position |
 | `hold` | `f` | Hold current position |
+| `ready` | `r` | Move to ready position (arm leaned back, EE down) |
 | `grasp` | `z` | Toggle gripper |
 | `print_ee` | `p` | Print current EE state |
 | `ee_pz` / `ee_nz` | `i` / `k` | EE jog ±0.1m along z |

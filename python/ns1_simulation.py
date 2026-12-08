@@ -61,6 +61,11 @@ class ControlSuiteShell(cmd.Cmd):
         self._pub('f')
         print("stop with maintaining current position")
 
+    def do_ready(self, arg):
+        'Go to ready position [r]'
+        self._pub('r')
+        print("ready position")
+
     # ------------- estimation motion --------------------------------------
     def do_est_arm(self, arg):
         'Identification motion w/o mobile [w]'

@@ -39,7 +39,7 @@ using namespace Eigen;
 typedef Eigen::Matrix<double, 7, 1> Vector7d;
 typedef Eigen::Matrix<double, 6, 1> Vector6d;
 
-enum class JointMoveType { Home, Hold };
+enum class JointMoveType { Home, Hold, Ready };
 enum class WBDMoveType   { Absolute, DeltaInGlobal, DeltaInLocal };
 
 typedef struct State {   
@@ -178,6 +178,7 @@ namespace RobotController{
 
             int ctrl_mode_;
             Eigen::VectorXd q_ref_;
+            Eigen::VectorXd q_ready_;   // ready posture (key r)
             pinocchio::SE3 H_ee_ref_, H_mobile_ref_, T_offset_, T_vel_;
             Vector3d ee_offset_, obj_length_global_, obj_length_local_;
             MatrixXd Adj_mat_, hGr_local_, hGr_local_Null_, hGr_local_pinv_, R_joint7_atHome_, R_joint7_atTask_;

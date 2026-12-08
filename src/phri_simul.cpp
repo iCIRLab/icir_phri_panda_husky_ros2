@@ -690,6 +690,13 @@ void process_key(int key){
                 cout << "stop with maintaining current position" << endl;
                 cout << " " << endl;
                 break;      
+            case 'r': //ready posture
+                msg = 1;
+                ctrl_->ctrl_update(msg, JointMoveType::Ready, 3.0);
+                cout << " " << endl;
+                cout << "ready position" << endl;
+                cout << " " << endl;
+                break;
 
             //------------- estimation motion -------------------------------------------------//                                   
             case 'w': //identification motion w/o mobile motion, getcalibration available

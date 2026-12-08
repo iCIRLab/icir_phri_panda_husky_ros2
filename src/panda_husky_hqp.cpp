@@ -204,6 +204,11 @@ namespace RobotController{
         if (isrobotiq_) q_ref_(6) = -M_PI/ 2.0;                
         else            q_ref_(6) = -M_PI/ 4.0;        
 
+        // ready posture: upper arm leaned back, forearm horizontal, EE pointing down
+        const double lean = -1.2;
+        q_ready_.resize(7);
+        q_ready_ << 0.0, lean, 0.0, lean - M_PI/2.0, 0.0, M_PI/2.0, M_PI/4.0;
+
         //inertia shaping --------------------------------//
         Me_.resize(6,6);
         Me_inv_.resize(6,6);
@@ -441,6 +446,7 @@ namespace RobotController{
         switch (type) {
             case JointMoveType::Home:  q_goal_ = q_ref_; break; //home posture
             case JointMoveType::Hold:  q_goal_ = q_tail; break; //stop at current posture for safe
+            case JointMoveType::Ready: q_goal_ = q_ready_; break; //ready posture
         }
         trajPosture_Cubic_->setGoalSample(q_goal_);
     }
