@@ -33,6 +33,13 @@ int main(int argc, char **argv)
     ctrl_ = new RobotController::FrankaHuskyWrapper(group_name, issimulation_, ismobile_, isrobotiq_, iscalibration_, node_); 
     ctrl_->initialize();    
     ctrl_->get_dt(dt);
+
+    // start directly in a control mode (e.g. 106 = Nav2) instead of waiting for a key.
+    // Applied in the loop after the first joint_states: entering a mode builds its trajectories
+    // from the current state, and before that the state is all zero (-> jump at start).
+    const int initial_mode = node_->declare_parameter<int>("initial_mode", 0);
+    bool initial_mode_pending = (initial_mode != 0);
+
     traj_length_in_time_ = ctrl_->trajectory_length_in_time();
 
     // 토픽 이름은 ROS1 그대로다. 상대 이름이라 노드 네임스페이스(ns1) 아래로 붙어
@@ -84,13 +91,17 @@ int main(int argc, char **argv)
     /////////////// Nav2 (mode 106) ///////////////
     auto cmd_vel_sub = node_->create_subscription<geometry_msgs::msg::Twist>(
         "cmd_vel", 10, &cmdVelCallback);
-    if (ismobile_) meas_marker_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("meas_markers", 1);
     if (ismobile_ && ispublishodom) odom_pub_ = node_->create_publisher<nav_msgs::msg::Odometry>("odom", 10);
+    // measurement points from icir_cleanroom meas_points_node (sent once, kept: transient local)
+    rclcpp::Subscription<geometry_msgs::msg::PoseArray>::SharedPtr meas_points_sub;
+    if (ismobile_) meas_points_sub = node_->create_subscription<geometry_msgs::msg::PoseArray>(
+        "meas_points", rclcpp::QoS(1).transient_local(), &measPointsCallback);
+    if (ismobile_) meas_marker_pub_ = node_->create_publisher<visualization_msgs::msg::MarkerArray>("meas_markers", 1);
 
     // msg 
     ee_state_msg_ = geometry_msgs::msg::Transform();  // obtained from "robot_->position"
     if (ismobile_) {
-        robot_command_msg_.torque.resize(13);        // wheels(4) + robot (7) + gripper(2) --> from here to mujoco
+        robot_command_msg_.torque.resize(13);        // wheels (4) + robot (7) + gripper (2)
         base_state_msg_.position.resize(3);          // robot_->getMobilePosition 
     }
     else {
@@ -116,16 +127,21 @@ int main(int argc, char **argv)
         //keyboard
         keyboard_event();
 
+        if (initial_mode_pending && joint_state_received_) {
+            ctrl_->ctrl_update(initial_mode);
+            initial_mode_pending = false;
+        }
+
         // ctrl computation
         ctrl_->compute(time_); //make control input for 1kHz, joint state will be updated 1kHz from the mujoco
-        
+
         // get output
         ctrl_->mass(robot_mass_);
         ctrl_->nle(robot_nle_);
-        ctrl_->g(robot_g_);  // dim model.nv, [Nm]        
-        ctrl_->state(state_);           
+        ctrl_->g(robot_g_);  // dim model.nv, [Nm]
+        ctrl_->state(state_);
         ctrl_->JWorld(robot_J_world_);     //world
-       
+
         // ctrl_->g_joint7(robot_g_local_);  //g [m/s^2] w.r.t joint7 axis
         // ctrl_->JLocal(robot_J_local_);     //local
         // ctrl_->dJLocal(robot_dJ_local_);   //local
@@ -134,22 +150,22 @@ int main(int argc, char **argv)
         ctrl_->dJLocal_offset(robot_dJ_local_);   //local
 
         // get control input from hqp controller
-        ctrl_->franka_output(franka_qacc_); //get control input                
-        franka_torque_ = robot_mass_ * franka_qacc_ + robot_nle_;   // tau = M*ddq + nle             
+        ctrl_->franka_output(franka_qacc_); //get control input
+        franka_torque_ = robot_mass_ * franka_qacc_ + robot_nle_;   // tau = M*ddq + nle
 
         // apply object dynamics
         param_true_ << 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0; //param = [m, cx, cy, cz, Ixx, Ixy, Ixz, Iyy, Iyz, Izz]
         if (isobjectdynamics_) {
-            FT_object_ = objdyn.h(param_true_, vel_param.toVector(), acc_param.toVector(), robot_g_local_); 
-            franka_torque_ -= robot_J_local_.transpose() * FT_object_;                                    
-        }           
+            FT_object_ = objdyn.h(param_true_, vel_param.toVector(), acc_param.toVector(), robot_g_local_);
+            franka_torque_ -= robot_J_local_.transpose() * FT_object_;
+        }
 
         // apply Fext for compliance control
         if (isFextapplication_) {
             if (!isFextcalibration_) {
-                Fext_cali_ << robot_J_local_.transpose().col(0) * FT_measured(0);                
-                Fext_cali_ += robot_J_local_.transpose().col(1) * FT_measured(1);                
-                Fext_cali_ += robot_J_local_.transpose().col(2) * FT_measured(2);                
+                Fext_cali_ << robot_J_local_.transpose().col(0) * FT_measured(0);
+                Fext_cali_ += robot_J_local_.transpose().col(1) * FT_measured(1);
+                Fext_cali_ += robot_J_local_.transpose().col(2) * FT_measured(2);
                 isFextcalibration_ = true;
                 cout << Fext_cali_.transpose() << endl;
             }
@@ -158,28 +174,25 @@ int main(int argc, char **argv)
                 franka_torque_ += 0.3*robot_J_local_.transpose().col(1) * FT_measured(1);
                 franka_torque_ += 0.3*robot_J_local_.transpose().col(2) * FT_measured(2);
                 franka_torque_ -= 0.3*Fext_cali_;
-            }                                    
+            }
         }
 
         // get husky control input
         if (ismobile_) ctrl_->husky_output(husky_qacc_);           
 
         // set control input to mujoco
-        setGripperCommand();                              //set gripper torque by trigger value
-        setRobotCommand();                                //set franka and husky command 
+        setGripperCommand();                               //set gripper torque by trigger value
+        setRobotCommand();
         robot_command_pub_->publish(robot_command_msg_);   //pub total command to mujoco
        
         // get state
-        getEEState();                                     //obtained from "robot_->position", and publish for monitoring              
         if (ismobile_) getBaseState();                    //obtained from "robot_->getMobilePosition", and publish for monitoring
+        getEEState();
         publishArmReachMarker();
-
-        // ************ object estimation *************** //               
-        vel_accel_pub();        
-        FT_measured_pub();        
-        getObjParam();                                    // object estimation
-        ObjectParameter_pub();                                       // data plot for monitoring
-        // ********************************************** //    
+        vel_accel_pub();
+        FT_measured_pub();
+        getObjParam();
+        ObjectParameter_pub();
         
         rclcpp::spin_some(node_);
         loop_rate.sleep();        
@@ -445,6 +458,11 @@ void publishArmReachMarker(){
 }
 
 void JointStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg){ 
+    if (ismobile_ && msg->velocity.size() < 10) {
+        RCLCPP_ERROR_THROTTLE(node_->get_logger(), *node_->get_clock(), 2000,
+                              "Expected four wheel velocities after the MuJoCo free joint");
+        return;
+    }
     // from mujoco
     // msg.position : 7(odom) + 4(wheel) + 7(joint) + 2(gripper)
     // msg.velocity : 6(odom) + 4(wheel) + 7(joint) + 2(gripper)    
@@ -458,9 +476,9 @@ void JointStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg){
     sensor_msgs::msg::JointState msg_tmp;
     msg_tmp = *msg;    
 
-    joint_states_publish(msg_tmp);        
-    
-    ctrl_->franka_update(msg_tmp);            
+    joint_states_publish(msg_tmp);
+    ctrl_->franka_update(msg_tmp);
+    joint_state_received_ = true;
 
     if (ismobile_) {
         ctrl_->husky_update(msg_tmp);
@@ -470,14 +488,14 @@ void JointStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg){
         transform.header.stamp    = node_->get_clock()->now();
         transform.header.frame_id = "husky_odom";
         transform.child_frame_id  = group_name + "_rviz_base_link";
-        transform.transform.translation.x = msg_tmp.position[0];
-        transform.transform.translation.y = msg_tmp.position[1];
+        odom_update(msg_tmp);
+        transform.transform.translation.x = odom_x_;
+        transform.transform.translation.y = odom_y_;
         transform.transform.translation.z = msg_tmp.position[2];
-        // MuJoCo free joint quaternion 순서는 (w, x, y, z) 다.
-        transform.transform.rotation.w = msg_tmp.position[3];
-        transform.transform.rotation.x = msg_tmp.position[4];
-        transform.transform.rotation.y = msg_tmp.position[5];
-        transform.transform.rotation.z = msg_tmp.position[6];
+        transform.transform.rotation.w = cos(0.5*odom_yaw_);
+        transform.transform.rotation.x = 0.0;
+        transform.transform.rotation.y = 0.0;
+        transform.transform.rotation.z = sin(0.5*odom_yaw_);
         br_->sendTransform(transform);
 
         // Odom for Nav2 (only if publish_odom is true); same pose/stamp as the tf.
@@ -509,6 +527,29 @@ void JointStateCallback(const sensor_msgs::msg::JointState::SharedPtr msg){
     a_mujoco_filtered = alpha * a_mujoco + (1 - alpha) * a_mujoco_filtered;            
 }
 
+void odom_update(const sensor_msgs::msg::JointState& msg){
+    const double R = 0.1651; // wheel radius[m]
+    const double wl = 0.5 * (msg.position[7] + msg.position[9]); // left wheel
+    const double wr = 0.5 * (msg.position[8] + msg.position[10]); // right wheel
+
+    // heading: ideal gyro (MuJoCo yaw, no drift)
+    const double yaw = atan2(2.*(msg.position[3]*msg.position[6] + msg.position[4]*msg.position[5]),
+                             1. - 2.*(msg.position[5]*msg.position[5] + msg.position[6]*msg.position[6]));
+
+    if (!odom_init_) {   // odom starts at (0, 0, 0) like the real robot; AMCL places it on the map
+        odom_x_ = 0.0; odom_y_ = 0.0; odom_yaw_ = 0.0; odom_yaw0_ = yaw;
+        odom_wl_ = wl; odom_wr_ = wr; odom_init_ = true;
+        return;
+    }
+    const double ds = 0.5*R*((wl - odom_wl_) + (wr - odom_wr_));  // travelled distance (encoders)
+    odom_yaw_ = std::remainder(yaw - odom_yaw0_, 2.0*M_PI);      // heading relative to start
+    odom_x_  += ds*cos(odom_yaw_);
+    odom_y_  += ds*sin(odom_yaw_);
+    odom_wl_ = wl;  odom_wr_ = wr;
+    odom_v_ = 0.25*R*(msg.velocity[6] + msg.velocity[7] + msg.velocity[8] + msg.velocity[9]);
+    odom_w_ = msg.velocity[5];
+}
+
 void odom_publish(const sensor_msgs::msg::JointState& msg, const builtin_interfaces::msg::Time& stamp){
     if (++odom_decim_ < 20) return;
     odom_decim_ = 0;
@@ -517,22 +558,14 @@ void odom_publish(const sensor_msgs::msg::JointState& msg, const builtin_interfa
     odom.header.stamp    = stamp;
     odom.header.frame_id = "husky_odom";
     odom.child_frame_id  = group_name + "_rviz_base_link";
-    odom.pose.pose.position.x    = msg.position[0];
-    odom.pose.pose.position.y    = msg.position[1];
-    odom.pose.pose.position.z    = msg.position[2];
-    odom.pose.pose.orientation.w = msg.position[3];
-    odom.pose.pose.orientation.x = msg.position[4];
-    odom.pose.pose.orientation.y = msg.position[5];
-    odom.pose.pose.orientation.z = msg.position[6];
+    odom.pose.pose.position.x = odom_x_;
+    odom.pose.pose.position.y = odom_y_;
+    odom.pose.pose.position.z = msg.position[2];
+    odom.pose.pose.orientation.w = cos(0.5*odom_yaw_);
+    odom.pose.pose.orientation.z = sin(0.5*odom_yaw_);
 
-    const Quaterniond q(msg.position[3], msg.position[4], msg.position[5], msg.position[6]);
-    const Vector3d v_body = q.conjugate() * Vector3d(msg.velocity[0], msg.velocity[1], msg.velocity[2]);
-    odom.twist.twist.linear.x  = v_body(0);
-    odom.twist.twist.linear.y  = v_body(1);
-    odom.twist.twist.linear.z  = v_body(2);
-    odom.twist.twist.angular.x = msg.velocity[3];
-    odom.twist.twist.angular.y = msg.velocity[4];
-    odom.twist.twist.angular.z = msg.velocity[5];
+    odom.twist.twist.linear.x = odom_v_;
+    odom.twist.twist.angular.z = odom_w_;
 
     const double cov[6] = {1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4};
     for (int i = 0; i < 6; i++) {
@@ -545,6 +578,14 @@ void odom_publish(const sensor_msgs::msg::JointState& msg, const builtin_interfa
 void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg){
     // cmd_vel from Nav2 (base frame); stored always, used only in mode 106.
     ctrl_->navcmd_update(msg->linear.x, msg->angular.z);
+}
+
+void measPointsCallback(const geometry_msgs::msg::PoseArray::SharedPtr msg){
+    // measurement points (map frame = MuJoCo world), position only; used in mode 106.
+    std::vector<Vector3d> points;
+    for (const auto & pose : msg->poses)
+        points.emplace_back(pose.position.x, pose.position.y, pose.position.z);
+    ctrl_->setMeasPoints(points);
 }
 
 void joint_states_publish(const sensor_msgs::msg::JointState& msg){
@@ -610,7 +651,7 @@ void setRobotCommand(){
         robot_command_msg_.torque[3] = husky_qacc_(1);
 
         for (int i=0; i<7; i++)
-            robot_command_msg_.torque[i+4] = franka_torque_(i);    
+            robot_command_msg_.torque[i+4] = franka_torque_(i);
     }
     else {
         for (int i=0; i<7; i++)

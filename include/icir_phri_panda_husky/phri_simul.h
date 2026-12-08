@@ -84,6 +84,15 @@ void getBaseState();
 // odom: published only if publish_odom is true (set by the Nav2 launch).
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr odom_pub_;
 int odom_decim_ = 0;
+
+// wheel-encoder + gyro odometry.
+bool odom_init_ = false;
+double odom_x_ = 0.0, odom_y_ = 0.0, odom_yaw_ = 0.0;
+double odom_yaw0_ = 0.0;   // gyro yaw at start (odom yaw = 0 there)
+double odom_wl_ = 0.0, odom_wr_ = 0.0;
+double odom_v_ = 0.0, odom_w_ = 0.0;
+void odom_update(const sensor_msgs::msg::JointState& msg);
+
 void cmdVelCallback(const geometry_msgs::msg::Twist::SharedPtr msg);
 
 // arm reach cylinder for the measurement points (RViz, 10 Hz)
